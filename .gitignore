@@ -1,0 +1,25 @@
+# Environment files & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Maven & Java
+backend/target/
+*.jar
+*.war
+*.class
+.mvn/
+
+# Arduino build artifacts
+esp32-firmware/**/build/
+*.bin
+*.elf
+
+# IDE & OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

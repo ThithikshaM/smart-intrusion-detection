@@ -1,0 +1,9 @@
+.git
+.github
+frontend
+esp32-firmware
+target
+*.md
+.env
+.env.*
+!.env.example

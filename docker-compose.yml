@@ -1,0 +1,51 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: smart-intrusion-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-smart_intrusion_db}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_me_local_root}
+      MYSQL_USER: ${MYSQL_USER:-intrusion_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_local_pass}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: smart-intrusion-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      PORT: 8080
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-smart_intrusion_db}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-intrusion_user}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:-change_me_local_pass}
+      APP_API_KEY: ${APP_API_KEY:-dev-local-api-key-change-in-prod}
+      APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://roshini-ev.github.io,http://localhost:5500,http://127.0.0.1:5500,http://localhost:8080}
+      APP_DEVICE_HEARTBEAT_INTERVAL_SECONDS: ${APP_DEVICE_HEARTBEAT_INTERVAL_SECONDS:-15}
+      APP_DEVICE_OFFLINE_THRESHOLD_SECONDS: ${APP_DEVICE_OFFLINE_THRESHOLD_SECONDS:-45}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  mysql_data:
+    driver: local
