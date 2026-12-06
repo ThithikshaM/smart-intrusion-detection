@@ -124,7 +124,7 @@ Render's free tier does not provide persistent MySQL storage. Use a managed pers
    - `SPRING_DATASOURCE_USERNAME`
    - `SPRING_DATASOURCE_PASSWORD`
    - `APP_API_KEY`
-   - `APP_CORS_ALLOWED_ORIGINS=https://roshini-ev.github.io`
+   - `APP_CORS_ALLOWED_ORIGINS=https://thithiksham.github.io`
 3. Verify `https://<your-render-service>.onrender.com/api/health` returns `{"status":"UP","database":"UP"}`.
 
 ### Frontend on GitHub Pages
@@ -135,7 +135,7 @@ Render's free tier does not provide persistent MySQL storage. Use a managed pers
 
 ## 7. Troubleshooting
 
-- **Dashboard shows "Backend Unreachable":** Verify `https://<your-backend>/api/health` in a browser, and ensure `APP_CORS_ALLOWED_ORIGINS` matches your GitHub Pages origin (`https://roshini-ev.github.io`). Note: Render free tier sleeps after 15 minutes of inactivity and takes ~30–50s to wake on the first request.
+- **Dashboard shows "Backend Unreachable":** Verify `https://<your-backend>/api/health` in a browser, and ensure `APP_CORS_ALLOWED_ORIGINS` matches your GitHub Pages origin (`https://thithiksham.github.io`). Note: Render free tier sleeps after 15 minutes of inactivity and takes ~30–50s to wake on the first request.
 - **ESP32 returns HTTP 401:** Confirm the `Device API Key` entered in `INTRUSION-SETUP` matches `APP_API_KEY` on Render.
 - **Device shows OFFLINE:** Check Wi-Fi signal strength; heartbeat runs every 15s and marks `OFFLINE` after 45s without communication.
 - **Changing Wi-Fi networks:** Hold the ESP32-S3 **BOOT (`GPIO 0`)** button for 3 seconds to reopen `INTRUSION-SETUP`.

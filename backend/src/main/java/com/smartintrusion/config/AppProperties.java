@@ -68,7 +68,7 @@ public class AppProperties {
     }
 
     public static class Cors {
-        private List<String> allowedOrigins = List.of("https://roshini-ev.github.io");
+        private List<String> allowedOrigins = List.of("https://thithiksham.github.io");
 
         public List<String> getAllowedOrigins() {
             return allowedOrigins;
