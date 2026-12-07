@@ -103,6 +103,27 @@
       .replaceAll('"', "&quot;");
   }
 
+  function setSensorPill(el, text, state) {
+    el.textContent = text;
+    el.className = `status-pill ${state}`;
+  }
+
+  function applySensorStates(deviceOnline, vibrationActive, ultrasonicActive, distanceCm) {
+    const vibPill = document.getElementById("sensorVibrationPill");
+    const usPill = document.getElementById("sensorUltrasonicPill");
+    const usDistance = document.getElementById("sensorUltrasonicDistance");
+
+    if (!deviceOnline) {
+      setSensorPill(vibPill, "N/A", "unknown");
+      setSensorPill(usPill, "N/A", "unknown");
+    } else {
+      setSensorPill(vibPill, vibrationActive ? "TRIGGERED" : "NORMAL", vibrationActive ? "offline" : "online");
+      setSensorPill(usPill, ultrasonicActive ? "DETECTED" : "CLEAR", ultrasonicActive ? "offline" : "online");
+    }
+
+    usDistance.textContent = distanceCm != null ? `${distanceCm} cm` : "--";
+  }
+
   // API Helpers
   async function apiGet(path) {
     const response = await fetch(`${state.backendUrl}${path}`, {
@@ -135,8 +156,21 @@
   // Render Functions
   function renderStats(stats) {
     document.getElementById("statTotalAlerts").textContent = stats.totalVibrationAlerts ?? 0;
+    document.getElementById("statUltrasonicAlerts").textContent = stats.totalUltrasonicAlerts ?? 0;
     document.getElementById("statTodaysAlerts").textContent = stats.todaysAlerts ?? 0;
     document.getElementById("statTotalStored").textContent = stats.totalStoredEvents ?? 0;
+
+    const lastUltrasonic = formatDateParts(stats.lastDetectedUltrasonic);
+    document.getElementById("statLastUltrasonic").textContent = stats.lastDetectedUltrasonic
+      ? `Last: ${lastUltrasonic.date} ${lastUltrasonic.time}`
+      : "No ultrasonic events yet";
+
+    applySensorStates(
+      Boolean(stats.deviceOnline),
+      Boolean(stats.vibrationActive),
+      Boolean(stats.ultrasonicActive),
+      stats.distanceCm
+    );
 
     const statusEl = document.getElementById("statDeviceStatus");
     const statusIcon = document.getElementById("statDeviceIcon");
@@ -169,6 +203,17 @@
     connEl.textContent = online ? "ONLINE" : "OFFLINE";
     connEl.style.color = online ? "var(--green)" : "var(--red)";
 
+    const vibStateEl = document.getElementById("devVibrationState");
+    vibStateEl.textContent = online ? (dev.vibrationActive ? "TRIGGERED" : "NORMAL") : "UNKNOWN";
+    vibStateEl.style.color = online ? (dev.vibrationActive ? "var(--red)" : "var(--green)") : "var(--text-muted)";
+
+    const usStateEl = document.getElementById("devUltrasonicState");
+    usStateEl.textContent = online ? (dev.ultrasonicActive ? "DETECTED" : "CLEAR") : "UNKNOWN";
+    usStateEl.style.color = online ? (dev.ultrasonicActive ? "var(--red)" : "var(--green)") : "var(--text-muted)";
+
+    document.getElementById("devUltrasonicDistance").textContent =
+      dev.distanceCm != null ? `${dev.distanceCm} cm` : "--";
+
     document.getElementById("devLastHeartbeat").textContent = formatDateParts(dev.lastHeartbeat).full;
     document.getElementById("devLastVibration").textContent = formatDateParts(dev.lastVibration).full;
     document.getElementById("devLastComm").textContent = formatDateParts(dev.lastCommunication).full;
@@ -176,7 +221,7 @@
       `${dev.heartbeatIntervalSeconds ?? 15}s / ${dev.offlineThresholdSeconds ?? 45}s`;
   }
 
-  function renderLatestAlert(latestEvent) {
+  function renderLatestAlert(latestEvent, deviceStatus = {}) {
     const overviewBox = document.getElementById("overviewAlertBox");
     const overviewTitle = document.getElementById("overviewAlertTitle");
     const overviewDesc = document.getElementById("overviewAlertDesc");
@@ -187,6 +232,15 @@
     const liveMessage = document.getElementById("liveAlertMessage");
     const liveGrid = document.getElementById("liveAlertDetailsGrid");
     const navDot = document.getElementById("navAlertDot");
+
+    const liveVibration = Boolean(deviceStatus.online && deviceStatus.vibrationActive);
+    const liveUltrasonic = Boolean(deviceStatus.online && deviceStatus.ultrasonicActive);
+
+    if (liveVibration || liveUltrasonic) {
+      renderActiveSensorState(liveVibration, liveUltrasonic, deviceStatus);
+      if (latestEvent?.id != null) state.lastSeenEventId = latestEvent.id;
+      return;
+    }
 
     if (!latestEvent) {
       setNormalState();
@@ -205,15 +259,20 @@
 
     if (isRecent && !isAcknowledged) {
       const parts = formatDateParts(latestEvent.eventTimestamp);
+      const isUltrasonic = /ULTRASONIC|HC-SR04/i.test(`${latestEvent.event || ""} ${latestEvent.sensor || ""}`);
+      const alertTitle = isUltrasonic ? "ULTRASONIC INTRUSION DETECTED!" : "VIBRATION DETECTED!";
 
       overviewBox.className = "alert-hero intrusion";
-      overviewTitle.textContent = "VIBRATION DETECTED!";
-      overviewDesc.textContent = latestEvent.message || "Intrusion vibration detected";
+      overviewTitle.textContent = alertTitle;
+      overviewDesc.textContent = latestEvent.message ||
+        (isUltrasonic ? "Ultrasonic proximity intrusion detected" : "Intrusion vibration detected");
       overviewMeta.textContent = `${latestEvent.deviceId} • ${latestEvent.sensor} • ${parts.full}`;
 
       livePanel.className = "alert-hero large intrusion";
-      liveTitle.textContent = "VIBRATION DETECTED!";
-      liveMessage.textContent = "Active intrusion alert received from ESP32-S3 hardware.";
+      liveTitle.textContent = alertTitle;
+      liveMessage.textContent = isUltrasonic
+        ? "Active ultrasonic proximity intrusion received from ESP32-S3 hardware."
+        : "Active intrusion alert received from ESP32-S3 hardware.";
       liveGrid.classList.remove("hidden");
       ackAlertBtn.classList.remove("hidden");
       navDot.classList.remove("hidden");
@@ -228,18 +287,58 @@
       setNormalState(latestEvent);
     }
 
+    function renderActiveSensorState(vibrationActive, ultrasonicActive, dev) {
+      const sensorLabel = [
+        vibrationActive ? CFG.SENSOR_NAME : null,
+        ultrasonicActive ? CFG.ULTRASONIC_SENSOR_NAME : null
+      ].filter(Boolean).join(" + ");
+      const alertTitle = vibrationActive && ultrasonicActive
+        ? "VIBRATION + ULTRASONIC DETECTED!"
+        : ultrasonicActive
+          ? "ULTRASONIC INTRUSION DETECTED!"
+          : "VIBRATION DETECTED!";
+      const message = vibrationActive && ultrasonicActive
+        ? `Vibration and ultrasonic proximity intrusion active on ${CFG.DEVICE_ID}.`
+        : ultrasonicActive
+          ? `Ultrasonic proximity detected${dev.distanceCm != null ? ` at ${dev.distanceCm} cm` : ""} by ${CFG.DEVICE_ID}.`
+          : `Vibration detected by ${CFG.DEVICE_ID}.`;
+      const parts = formatDateParts(dev.lastHeartbeat || new Date().toISOString());
+
+      overviewBox.className = "alert-hero intrusion";
+      overviewTitle.textContent = alertTitle;
+      overviewDesc.textContent = message;
+      overviewMeta.textContent = `${dev.deviceId || CFG.DEVICE_ID} • ${sensorLabel} • live at ${parts.full}`;
+
+      livePanel.className = "alert-hero large intrusion";
+      liveTitle.textContent = alertTitle;
+      liveMessage.textContent =
+        `${message} Sensor state is reported by hardware heartbeats and clears automatically when detection stops.`;
+      liveGrid.classList.remove("hidden");
+      ackAlertBtn.classList.add("hidden");
+      navDot.classList.remove("hidden");
+
+      document.getElementById("liveDetailDate").textContent = parts.date;
+      document.getElementById("liveDetailTime").textContent = parts.time;
+      document.getElementById("liveDetailSensor").textContent =
+        `${sensorLabel}${ultrasonicActive && dev.distanceCm != null ? ` (${dev.distanceCm} cm)` : ""}`;
+      document.getElementById("liveDetailDevice").textContent = dev.deviceId || CFG.DEVICE_ID;
+      document.getElementById("liveDetailDesc").textContent = message;
+      document.getElementById("liveDetailStatus").textContent = "ACTIVE";
+    }
+
     function setNormalState(lastEvt = null) {
       overviewBox.className = "alert-hero normal";
-      overviewTitle.textContent = "SYSTEM NORMAL – NO NEW VIBRATION ALERT.";
-      overviewDesc.textContent = `Continuous monitoring active on ${CFG.DEVICE_ID} (${CFG.SENSOR_NAME}).`;
+      overviewTitle.textContent = "SYSTEM NORMAL – NO ACTIVE INTRUSION.";
+      overviewDesc.textContent =
+        `Continuous monitoring active on ${CFG.DEVICE_ID} (${CFG.SENSOR_NAME} + ${CFG.ULTRASONIC_SENSOR_NAME}).`;
       overviewMeta.textContent = lastEvt
         ? `Last recorded event: #${lastEvt.id} at ${formatDateParts(lastEvt.eventTimestamp).full}`
-        : "No vibration events recorded yet.";
+        : "No intrusion events recorded yet.";
 
       livePanel.className = "alert-hero large normal";
-      liveTitle.textContent = "SYSTEM NORMAL – NO NEW VIBRATION ALERT.";
+      liveTitle.textContent = "SYSTEM NORMAL – NO ACTIVE INTRUSION.";
       liveMessage.textContent =
-        "No recent intrusion vibration events detected. All alerts are sourced directly from physical ESP32-S3 hardware telemetry.";
+        "No active vibration or ultrasonic intrusion detected. All alerts are sourced directly from physical ESP32-S3 hardware telemetry.";
       liveGrid.classList.add("hidden");
       ackAlertBtn.classList.add("hidden");
       navDot.classList.add("hidden");
@@ -299,7 +398,7 @@
 
       renderStats(stats);
       renderDeviceStatus(deviceStatus);
-      renderLatestAlert(latestEvent);
+      renderLatestAlert(latestEvent, deviceStatus);
       renderEventsTable(pagedEvents);
       setBackendConnected(true);
     } catch (err) {

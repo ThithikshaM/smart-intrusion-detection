@@ -11,5 +11,10 @@ public record DashboardStatsResponse(
         long totalStoredEvents,
         Instant lastHeartbeat,
         Instant lastCommunication,
-        String deviceId
+        String deviceId,
+        long totalUltrasonicAlerts,
+        Instant lastDetectedUltrasonic,
+        boolean vibrationActive,
+        boolean ultrasonicActive,
+        Integer distanceCm
 ) {}

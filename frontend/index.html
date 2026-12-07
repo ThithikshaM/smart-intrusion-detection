@@ -83,7 +83,7 @@
         </div>
         <div class="device-pill">
           <span class="pill-label">Hardware</span>
-          <span class="pill-value">ESP32-S3 N16R8 &bull; SW-420</span>
+          <span class="pill-value">ESP32-S3 N16R8 &bull; SW-420 + HC-SR04</span>
         </div>
       </div>
     </aside>
@@ -150,6 +150,23 @@
 
             <article class="stat-card">
               <div class="stat-head">
+                <span class="stat-label">Total Ultrasonic Alerts</span>
+                <span class="stat-icon blue">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 12h.01"/>
+                    <path d="M8.5 8.5a5 5 0 0 0 0 7"/>
+                    <path d="M5.5 5.5a9 9 0 0 0 0 13"/>
+                    <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+                    <path d="M18.5 5.5a9 9 0 0 1 0 13"/>
+                  </svg>
+                </span>
+              </div>
+              <div id="statUltrasonicAlerts" class="stat-value mono">--</div>
+              <div id="statLastUltrasonic" class="stat-foot">No ultrasonic events yet</div>
+            </article>
+
+            <article class="stat-card">
+              <div class="stat-head">
                 <span class="stat-label">Today's Alerts (UTC)</span>
                 <span class="stat-icon amber">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -204,7 +221,7 @@
                 </span>
               </div>
               <div id="statTotalStored" class="stat-value mono">--</div>
-              <div class="stat-foot">Persisted in MySQL</div>
+              <div class="stat-foot">Persisted in database</div>
             </article>
           </div>
 
@@ -240,8 +257,15 @@
                   <dd class="mono">ESP32S3_INTRUSION_01</dd>
                 </div>
                 <div class="kv-row">
-                  <dt>Sensor</dt>
-                  <dd class="mono">SW-420</dd>
+                  <dt>Vibration Sensor</dt>
+                  <dd><span id="sensorVibrationPill" class="status-pill unknown">N/A</span></dd>
+                </div>
+                <div class="kv-row">
+                  <dt>Ultrasonic Sensor</dt>
+                  <dd>
+                    <span id="sensorUltrasonicPill" class="status-pill unknown">N/A</span>
+                    <span id="sensorUltrasonicDistance" class="mono" style="margin-left: 8px;">--</span>
+                  </dd>
                 </div>
                 <div class="kv-row">
                   <dt>Last Heartbeat</dt>
@@ -271,7 +295,7 @@
               <div class="alert-content">
                 <div id="liveAlertTitle" class="alert-title">SYSTEM NORMAL – NO NEW VIBRATION ALERT.</div>
                 <p id="liveAlertMessage" class="alert-desc">
-                  No recent intrusion vibration events detected. All alerts are sourced directly from physical ESP32-S3 hardware telemetry.
+                  No recent vibration or ultrasonic intrusion events detected. All alerts are sourced directly from physical ESP32-S3 hardware telemetry.
                 </p>
 
                 <div id="liveAlertDetailsGrid" class="alert-details-grid hidden">
@@ -393,6 +417,18 @@
               <div class="device-card">
                 <span class="detail-label">Connection Status</span>
                 <span id="devConnStatus" class="device-val">OFFLINE</span>
+              </div>
+              <div class="device-card">
+                <span class="detail-label">Vibration Detection</span>
+                <span id="devVibrationState" class="device-val">NORMAL</span>
+              </div>
+              <div class="device-card">
+                <span class="detail-label">Ultrasonic Detection</span>
+                <span id="devUltrasonicState" class="device-val">CLEAR</span>
+              </div>
+              <div class="device-card">
+                <span class="detail-label">Ultrasonic Distance</span>
+                <span id="devUltrasonicDistance" class="device-val mono">--</span>
               </div>
               <div class="device-card">
                 <span class="detail-label">Last Heartbeat Received</span>

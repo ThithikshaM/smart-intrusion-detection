@@ -1,32 +1,33 @@
 # SMART INTRUSION DETECTION SYSTEM
 
-An end-to-end IoT security monitoring platform built with **ESP32-S3 N16R8**, **SW-420 vibration sensor**, **3.3V active buzzer**, **Java 21 Spring Boot**, **MySQL**, **Docker**, **Render**, and a **GitHub Pages SOC Dashboard**.
+An end-to-end IoT security monitoring platform built with **ESP32-S3 N16R8**, **SW-420 vibration sensor**, **HC-SR04 ultrasonic sensor**, **3.3V active buzzer**, **Java 21 Spring Boot**, **MySQL (local) / PostgreSQL (Render)**, **Docker**, **Render**, and a **GitHub Pages SOC Dashboard**.
 
 ---
 
 ## 1. System Architecture
 
 ```text
-[SW-420 Vibration Sensor (GPIO 5)]
-        │
-        ▼
-[ESP32-S3 N16R8] ──(Local, Wi-Fi Independent)──► [3.3V Buzzer (GPIO 7)]
-        │
-        │ Wi-Fi + HTTPS POST (X-API-KEY)
-        ▼
-[Java 21 Spring Boot REST API (Render Docker)]
-        │
-        │ Spring Data JPA
-        ▼
-[Persistent MySQL Database (smart_intrusion_db)]
-        │
-        │ Polling (2.5s) via HTTPS + CORS
-        ▼
+[SW-420 Vibration Sensor (GPIO 5)]      [HC-SR04 Ultrasonic (TRIG 4 / ECHO 6)]
+                │                                      │
+                ▼                                      ▼
+        [ESP32-S3 N16R8] ──(Local, Wi-Fi Independent)──► [3.3V Buzzer (GPIO 7)]
+                │
+                │ Wi-Fi + HTTPS POST (X-API-KEY)
+                ▼
+[Java 21 Spring Boot REST API (Render Docker + Render Postgres)]
+                │
+                │ Spring Data JPA
+                ▼
+[Database: local MySQL / production PostgreSQL]
+                │
+                │ Polling (2.5s) via HTTPS + CORS
+                ▼
 [SOC Web Dashboard (GitHub Pages)]
 ```
 
-- **Local-First Safety:** The 3.3V buzzer activates **immediately** on vibration even if Wi-Fi, internet, or the cloud backend is offline.
+- **Local-First Safety:** The buzzer activates **immediately** on vibration or ultrasonic intrusion even if Wi-Fi, internet, or the cloud backend is offline.
 - **Zero Laptop Dependency:** Once firmware is uploaded and Wi-Fi is configured, the ESP32-S3 communicates directly with the cloud backend over HTTPS.
+- **Edge-triggered alerts:** Each sensor raises one alert when a detection starts. Sustained vibration is limited by a 5s cooldown; the ultrasonic alert fires once per intrusion and clears via heartbeat when the path is clear.
 
 ---
 
@@ -35,12 +36,15 @@ An end-to-end IoT security monitoring platform built with **ESP32-S3 N16R8**, **
 | Component | ESP32-S3 N16R8 Pin | Notes |
 |---|---|---|
 | **SW-420 Sensor Signal (`DO`)** | **GPIO 5** | Digital input (interrupt + polling) |
-| **Existing `ECHO` Connection** | **GPIO 6** | Preserved as-is (`PIN_ECHO_RESERVED`), unassigned in logic |
+| **HC-SR04 Ultrasonic TRIG** | **GPIO 4** | Digital output (10µs trigger pulse) |
+| **HC-SR04 Ultrasonic ECHO** | **GPIO 6** | Existing ECHO wiring; use a voltage divider if the module outputs 5V |
 | **3.3V Buzzer (`+` / Signal)** | **GPIO 7** | Digital output (`HIGH` = alarm active) |
 | **Wi-Fi Setup Reset (`BOOT`)** | **GPIO 0** | Built-in button; hold 3 seconds to enter `INTRUSION-SETUP` |
-| **Power (`VCC` / `GND`)** | **3.3V / GND** | Connect SW-420 & buzzer grounds to common ESP32-S3 `GND` |
+| **Power (`VCC` / `GND`)** | **Per module / GND** | Common ground required for all modules |
 
-> **Electrical Safety:** ESP32-S3 GPIO pins are strictly **3.3V logic**. Power the SW-420 from `3.3V` and use a `3.3V` buzzer.
+> **Electrical Safety:** ESP32-S3 GPIOs are strictly **3.3V logic**. If your ultrasonic module drives ECHO at 5V, use a resistor divider (e.g. 1kΩ/2kΩ) before GPIO 6. Power the HC-SR04 VCC according to its datasheet (typically 5V) and share ground.
+
+Pin numbers live in `esp32-firmware/intrusion_detection/config.h` if your wiring differs.
 
 ---
 
@@ -64,78 +68,159 @@ An end-to-end IoT security monitoring platform built with **ESP32-S3 N16R8**, **
 2. Connect your phone or laptop to **`INTRUSION-SETUP`**.
 3. A captive portal opens automatically (or browse to `http://192.168.4.1`).
 4. Enter your **Wi-Fi SSID**, **Wi-Fi Password**, **Backend HTTPS URL**, and **Device API Key**, then click **Save & Connect**.
-5. Credentials are stored in ESP32 NVS (`Preferences`) and persist across reboots and power cycles.
+5. Credentials are stored in ESP32 NVS and persist across reboots.
 
 ### Independent Power Supply
 After uploading the firmware once:
 1. Unplug the ESP32-S3 from your laptop.
-2. Power it via a **5V USB wall adapter**, **5V power bank**, or **regulated 5V/3.3V power supply**.
-3. The ESP32-S3 automatically reconnects to your saved Wi-Fi, syncs NTP UTC time, sends 15-second heartbeats, and monitors the SW-420 continuously.
+2. Power it via a **5V USB wall adapter**, **power bank**, or regulated supply.
+3. It reconnects to Wi-Fi automatically, syncs NTP UTC time, sends 15s heartbeats, and monitors both sensors continuously. Arduino IDE does not need to stay open.
+
+### Detection Behavior
+| Sensor | Event type | Trigger | Clear |
+|---|---|---|---|
+| SW-420 | `VIBRATION_DETECTED` | 150ms debounce, 5s alert cooldown | `vibrationActive` drops after 3s of no vibration |
+| HC-SR04 | `ULTRASONIC_DETECTED` | 3 consecutive readings ≤ 50cm | 3 consecutive readings ≥ 70cm clear `ultrasonicActive` |
+
+Both sensors activate the local buzzer for 2 seconds and send one alert per detection. Sensor state (`vibrationActive`, `ultrasonicActive`, `distanceCm`) is included in every heartbeat and pushed immediately when a state changes, so the dashboard clears status when detection stops.
 
 ---
 
-## 4. Backend & Database (`smart_intrusion_db`)
+## 4. Backend & Database
+
+### Database Strategy
+- **Local development:** MySQL via `docker-compose.yml` (unchanged).
+- **Production (Render):** Render Postgres (free plan) provisioned by `render.yaml`. The backend receives Render's `DATABASE_URL` (`postgresql://...`) and converts it to a JDBC URL at startup (`RenderDataSourceConfig`). No manual JDBC string is required.
+- JPA/Hibernate auto-detects the SQL dialect; schema is created/updated by `spring.jpa.hibernate.ddl-auto=update`.
 
 ### Database Tables
 - `events`: `id`, `device_id`, `sensor_name`, `event_type`, `message`, `event_timestamp`, `created_at`
-- `devices`: `id`, `device_id` (unique), `device_status`, `last_heartbeat`, `created_at`
+- `devices`: `id`, `device_id` (unique), `device_status`, `last_heartbeat`, `vibration_active`, `ultrasonic_active`, `distance_cm`, `sensor_updated_at`, `created_at`
 
 ### REST API Endpoints
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| `POST` | `/api/events` | `X-API-KEY` | Record a genuine ESP32 vibration event |
-| `POST` | `/api/heartbeat` | `X-API-KEY` | Update device heartbeat (`ONLINE`) |
-| `GET` | `/api/events` | Public | Paginated event history (`search`, `startDate`, `endDate`, `page`, `size`) |
+| `POST` | `/api/events` | `X-API-KEY` | Record a vibration (`VIBRATION_DETECTED`) or ultrasonic (`ULTRASONIC_DETECTED`) event |
+| `POST` | `/api/heartbeat` | `X-API-KEY` | Update heartbeat, sensor states (`vibrationActive`, `ultrasonicActive`, `distanceCm`) |
+| `GET` | `/api/events` | Public | Paginated history (`search`, `startDate`, `endDate`, `page`, `size`) |
 | `GET` | `/api/events/latest` | Public | Latest recorded event (`204 No Content` if none) |
-| `GET` | `/api/dashboard/stats` | Public | Overview KPI metrics |
-| `GET` | `/api/device/status` | Public | Device online/offline status (`45s` threshold) |
-| `GET` | `/api/health` | Public | Service and MySQL connectivity check |
+| `GET` | `/api/dashboard/stats` | Public | KPI metrics for both sensors + device state |
+| `GET` | `/api/device/status` | Public | Device online/offline (45s threshold) + sensor states |
+| `GET` | `/api/health` | Public | Service and database connectivity check |
+
+`POST /api/events` example:
+
+```json
+{
+  "deviceId": "ESP32S3_INTRUSION_01",
+  "sensor": "HC-SR04",
+  "event": "ULTRASONIC_DETECTED",
+  "message": "Ultrasonic proximity intrusion detected (24 cm)"
+}
+```
+
+`POST /api/heartbeat` example:
+
+```json
+{
+  "deviceId": "ESP32S3_INTRUSION_01",
+  "status": "ONLINE",
+  "vibrationActive": false,
+  "ultrasonicActive": true,
+  "distanceCm": 24
+}
+```
 
 ---
 
 ## 5. Local Development & Docker
 
-### Run Backend Unit & Integration Tests
 ```bash
+# Backend tests (H2 in-memory)
 cd backend
 mvn test
-```
 
-### Run Full Stack with Docker Compose
-```bash
+# Full stack with MySQL
 cp .env.example .env
-# Edit .env with your local passwords and APP_API_KEY
+# Edit .env (local passwords + APP_API_KEY)
 docker compose up --build -d
 ```
+
 Verify health: `http://localhost:8080/api/health`
 
 ---
 
 ## 6. Cloud Deployment
 
-### External Persistent MySQL
-Render's free tier does not provide persistent MySQL storage. Use a managed persistent MySQL provider (such as **Aiven MySQL**, **TiDB Cloud**, or **Railway MySQL**) and create database `smart_intrusion_db`.
+### 6.1 Backend on Render (Blueprint)
 
-### Backend on Render (Docker)
-1. Connect this GitHub repository in Render (`New +` -> `Blueprint` using `render.yaml`, or `Web Service` -> `Docker` with Root Directory `backend`).
-2. Set environment variables:
-   - `SPRING_DATASOURCE_URL`
-   - `SPRING_DATASOURCE_USERNAME`
-   - `SPRING_DATASOURCE_PASSWORD`
-   - `APP_API_KEY`
-   - `APP_CORS_ALLOWED_ORIGINS=https://thithiksham.github.io`
-3. Verify `https://<your-render-service>.onrender.com/api/health` returns `{"status":"UP","database":"UP"}`.
+`render.yaml` provisions both the **free Postgres database** and the **Docker web service**.
 
-### Frontend on GitHub Pages
-- Pushes to `main` automatically deploy `./frontend` via `.github/workflows/deploy-pages.yml`.
-- Update `DEFAULT_BACKEND_URL` in `frontend/js/config.js` (or set it in the dashboard's **System Information** tab) to point to your live Render HTTPS URL.
+1. Open [Render Dashboard](https://dashboard.render.com) → **New +** → **Blueprint**.
+2. Select the GitHub repo `ThithikshaM/smart-intrusion-detection`.
+3. Apply the Blueprint. Render creates:
+   - `smart-intrusion-db` (free Postgres)
+   - `smart-intrusion-backend` (Docker, root directory `backend`)
+4. Wait for the deploy to finish. Render injects `PORT`, so the app binds to the assigned port automatically.
+5. Confirm: `https://<your-service>.onrender.com/api/health` returns `{"status":"UP","database":"UP"}`.
+6. Copy the generated **`APP_API_KEY`** from the service's **Environment** tab (needed for the ESP32 setup portal).
+7. If the service name was available, the URL is `https://smart-intrusion-backend.onrender.com`. If Render appended a suffix, copy the actual URL from the dashboard.
+
+### 6.2 Environment Variables (Render)
+
+| Variable | Source | Purpose |
+|---|---|---|
+| `DATABASE_URL` | Render Postgres binding (`render.yaml`) | Internal Postgres URI; converted to JDBC at startup |
+| `APP_API_KEY` | Auto-generated by Blueprint | ESP32 `X-API-KEY`; copy into the setup portal |
+| `APP_CORS_ALLOWED_ORIGINS` | `https://thithiksham.github.io` | Allows the GitHub Pages dashboard |
+| `APP_DEVICE_HEARTBEAT_INTERVAL_SECONDS` | `15` | Heartbeat cadence |
+| `APP_DEVICE_OFFLINE_THRESHOLD_SECONDS` | `45` | Offline detection |
+| `PORT` | Injected by Render | Do **not** hardcode |
+
+> Render free web services sleep after 15 minutes idle; the first request can take ~30–50 seconds.
+
+### 6.3 Frontend on GitHub Pages
+
+- Pushes to `main` deploy `./frontend` via `.github/workflows/deploy-pages.yml`.
+- The dashboard's default backend is `https://smart-intrusion-backend.onrender.com` (`frontend/js/config.js`).
+- If your Render URL differs, either edit `DEFAULT_BACKEND_URL` and push, or set it at runtime in **System Information → Backend Endpoint Configuration** (stored in browser storage). You can also use `?api=https://your-backend.onrender.com`.
 
 ---
 
-## 7. Troubleshooting
+## 7. Testing
 
-- **Dashboard shows "Backend Unreachable":** Verify `https://<your-backend>/api/health` in a browser, and ensure `APP_CORS_ALLOWED_ORIGINS` matches your GitHub Pages origin (`https://thithiksham.github.io`). Note: Render free tier sleeps after 15 minutes of inactivity and takes ~30–50s to wake on the first request.
-- **ESP32 returns HTTP 401:** Confirm the `Device API Key` entered in `INTRUSION-SETUP` matches `APP_API_KEY` on Render.
-- **Device shows OFFLINE:** Check Wi-Fi signal strength; heartbeat runs every 15s and marks `OFFLINE` after 45s without communication.
-- **Changing Wi-Fi networks:** Hold the ESP32-S3 **BOOT (`GPIO 0`)** button for 3 seconds to reopen `INTRUSION-SETUP`.
+```bash
+# 1. Health
+curl https://<backend>/api/health
+
+# 2. Heartbeat with sensor state (replace KEY)
+curl -X POST https://<backend>/api/heartbeat \
+  -H "Content-Type: application/json" -H "X-API-KEY: KEY" \
+  -d '{"deviceId":"ESP32S3_INTRUSION_01","status":"ONLINE","vibrationActive":false,"ultrasonicActive":true,"distanceCm":24}'
+
+# 3. Ultrasonic alert
+curl -X POST https://<backend>/api/events \
+  -H "Content-Type: application/json" -H "X-API-KEY: KEY" \
+  -d '{"deviceId":"ESP32S3_INTRUSION_01","sensor":"HC-SR04","event":"ULTRASONIC_DETECTED","message":"Ultrasonic proximity intrusion detected (24 cm)"}'
+
+# 4. Read back
+curl https://<backend>/api/dashboard/stats
+curl https://<backend>/api/events?page=0&size=5
+```
+
+Expected dashboard behavior:
+- "Backend Connected" badge turns green.
+- New events appear within the 2.5s poll and highlight the live alert panel with the sensor name, date, and time.
+- Vibration/ultrasonic status pills show `NORMAL/CLEAR` when idle and `TRIGGERED/DETECTED` (red) while active; they return to normal when the device reports the cleared state.
+- History and CSV export include both sensor types.
+
+---
+
+## 8. Troubleshooting
+
+- **Dashboard shows "Backend Unreachable":** Verify `/api/health` in a browser; wait for the free Render instance to wake; confirm `APP_CORS_ALLOWED_ORIGINS` contains `https://thithiksham.github.io` exactly (scheme + host, no path).
+- **ESP32 returns HTTP 401:** The Device API Key entered in `INTRUSION-SETUP` must match Render's `APP_API_KEY`.
+- **Device shows OFFLINE:** Heartbeats must arrive within 45s. Check Wi-Fi signal and the Render URL/key.
+- **No ultrasonic alerts:** Confirm TRIG→GPIO4 and ECHO→GPIO6 wiring, common ground, and that ECHO is level-shifted to 3.3V. Check Serial Monitor for `[ALARM] Ultrasonic intrusion detected at N cm`.
+- **Changing Wi-Fi networks:** Hold BOOT (`GPIO 0`) for 3 seconds to reopen `INTRUSION-SETUP`.

@@ -25,6 +25,18 @@ public class Device {
     @Column(name = "last_heartbeat")
     private Instant lastHeartbeat;
 
+    @Column(name = "vibration_active")
+    private Boolean vibrationActive = Boolean.FALSE;
+
+    @Column(name = "ultrasonic_active")
+    private Boolean ultrasonicActive = Boolean.FALSE;
+
+    @Column(name = "distance_cm")
+    private Integer distanceCm;
+
+    @Column(name = "sensor_updated_at")
+    private Instant sensorUpdatedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -64,6 +76,38 @@ public class Device {
 
     public void setLastHeartbeat(Instant lastHeartbeat) {
         this.lastHeartbeat = lastHeartbeat;
+    }
+
+    public Boolean getVibrationActive() {
+        return vibrationActive;
+    }
+
+    public void setVibrationActive(Boolean vibrationActive) {
+        this.vibrationActive = vibrationActive;
+    }
+
+    public Boolean getUltrasonicActive() {
+        return ultrasonicActive;
+    }
+
+    public void setUltrasonicActive(Boolean ultrasonicActive) {
+        this.ultrasonicActive = ultrasonicActive;
+    }
+
+    public Integer getDistanceCm() {
+        return distanceCm;
+    }
+
+    public void setDistanceCm(Integer distanceCm) {
+        this.distanceCm = distanceCm;
+    }
+
+    public Instant getSensorUpdatedAt() {
+        return sensorUpdatedAt;
+    }
+
+    public void setSensorUpdatedAt(Instant sensorUpdatedAt) {
+        this.sensorUpdatedAt = sensorUpdatedAt;
     }
 
     public Instant getCreatedAt() {

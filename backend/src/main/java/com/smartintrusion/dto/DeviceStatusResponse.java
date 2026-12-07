@@ -10,5 +10,8 @@ public record DeviceStatusResponse(
         Instant lastVibration,
         Instant lastCommunication,
         long heartbeatIntervalSeconds,
-        long offlineThresholdSeconds
+        long offlineThresholdSeconds,
+        boolean vibrationActive,
+        boolean ultrasonicActive,
+        Integer distanceCm
 ) {}

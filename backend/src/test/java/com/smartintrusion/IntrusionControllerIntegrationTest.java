@@ -141,4 +141,91 @@ class IntrusionControllerIntegrationTest {
                 .andExpect(jsonPath("$.content", hasSize(1)))
                 .andExpect(jsonPath("$.totalElements").value(1));
     }
+
+    @Test
+    void ultrasonicEventIsStoredAndCounted() throws Exception {
+        String eventBody = """
+                {
+                  "deviceId": "ESP32S3_INTRUSION_01",
+                  "sensor": "HC-SR04",
+                  "event": "ULTRASONIC_DETECTED",
+                  "message": "Ultrasonic proximity intrusion detected (24 cm)"
+                }
+                """;
+
+        mockMvc.perform(post("/api/events")
+                        .header("X-API-KEY", VALID_API_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventBody))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.sensor").value("HC-SR04"))
+                .andExpect(jsonPath("$.event").value("ULTRASONIC_DETECTED"));
+
+        mockMvc.perform(get("/api/events/latest"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.event").value("ULTRASONIC_DETECTED"));
+
+        mockMvc.perform(get("/api/dashboard/stats"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalUltrasonicAlerts").value(1))
+                .andExpect(jsonPath("$.totalVibrationAlerts").value(0))
+                .andExpect(jsonPath("$.lastDetectedUltrasonic").isNotEmpty())
+                .andExpect(jsonPath("$.lastDetectedVibration").value(nullValue()));
+    }
+
+    @Test
+    void heartbeatCarriesAndClearsSensorState() throws Exception {
+        String activeHeartbeat = """
+                {
+                  "deviceId": "ESP32S3_INTRUSION_01",
+                  "status": "ONLINE",
+                  "vibrationActive": true,
+                  "ultrasonicActive": true,
+                  "distanceCm": 24
+                }
+                """;
+
+        mockMvc.perform(post("/api/heartbeat")
+                        .header("X-API-KEY", VALID_API_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(activeHeartbeat))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vibrationActive").value(true))
+                .andExpect(jsonPath("$.ultrasonicActive").value(true))
+                .andExpect(jsonPath("$.distanceCm").value(24));
+
+        mockMvc.perform(get("/api/device/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vibrationActive").value(true))
+                .andExpect(jsonPath("$.ultrasonicActive").value(true));
+
+        String clearedHeartbeat = """
+                {
+                  "deviceId": "ESP32S3_INTRUSION_01",
+                  "status": "ONLINE",
+                  "vibrationActive": false,
+                  "ultrasonicActive": false,
+                  "distanceCm": 180
+                }
+                """;
+
+        mockMvc.perform(post("/api/heartbeat")
+                        .header("X-API-KEY", VALID_API_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(clearedHeartbeat))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vibrationActive").value(false))
+                .andExpect(jsonPath("$.ultrasonicActive").value(false))
+                .andExpect(jsonPath("$.distanceCm").value(180));
+    }
+
+    @Test
+    void corsAllowsGitHubPagesOrigin() throws Exception {
+        mockMvc.perform(options("/api/events")
+                        .header("Origin", "https://thithiksham.github.io")
+                        .header("Access-Control-Request-Method", "POST")
+                        .header("Access-Control-Request-Headers", "X-API-KEY,Content-Type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "https://thithiksham.github.io"));
+    }
 }

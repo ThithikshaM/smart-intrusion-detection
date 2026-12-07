@@ -19,6 +19,7 @@ import java.util.Optional;
 public class IntrusionService {
 
     private static final String VIBRATION_EVENT_TYPE = "VIBRATION_DETECTED";
+    private static final String ULTRASONIC_EVENT_TYPE = "ULTRASONIC_DETECTED";
 
     private final IntrusionEventRepository eventRepository;
     private final DeviceRepository deviceRepository;
@@ -55,10 +56,32 @@ public class IntrusionService {
     @Transactional
     public DeviceStatusResponse recordHeartbeat(HeartbeatRequest request) {
         Instant now = Instant.now();
-        String deviceId = request.deviceId().trim();
-        String status = request.status().trim().toUpperCase();
-        Device device = upsertDeviceHeartbeat(deviceId, status, now);
-        return buildDeviceStatusResponse(device, now);
+        Device device = deviceRepository.findByDeviceId(request.deviceId().trim())
+                .orElseGet(() -> {
+                    Device d = new Device();
+                    d.setDeviceId(request.deviceId().trim());
+                    return d;
+                });
+
+        device.setDeviceStatus(request.status().trim().toUpperCase());
+        device.setLastHeartbeat(now);
+
+        if (request.vibrationActive() != null) {
+            device.setVibrationActive(request.vibrationActive());
+        }
+        if (request.ultrasonicActive() != null) {
+            device.setUltrasonicActive(request.ultrasonicActive());
+        }
+        if (request.distanceCm() != null) {
+            device.setDistanceCm(request.distanceCm());
+        }
+        if (request.vibrationActive() != null || request.ultrasonicActive() != null
+                || request.distanceCm() != null) {
+            device.setSensorUpdatedAt(now);
+        }
+
+        Device saved = deviceRepository.save(device);
+        return buildDeviceStatusResponse(saved, now);
     }
 
     @Transactional(readOnly = true)
@@ -105,18 +128,18 @@ public class IntrusionService {
 
     @Transactional(readOnly = true)
     public DashboardStatsResponse getDashboardStats() {
-        Instant now = Instant.now();
         LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
         Instant todayStart = todayUtc.atStartOfDay(ZoneOffset.UTC).toInstant();
         Instant tomorrowStart = todayUtc.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
 
         long totalStored = eventRepository.count();
         long totalVibrations = eventRepository.countByEventType(VIBRATION_EVENT_TYPE);
+        long totalUltrasonic = eventRepository.countByEventType(ULTRASONIC_EVENT_TYPE);
         long todaysAlerts = eventRepository.countByEventTimestampGreaterThanEqualAndEventTimestampLessThan(
                 todayStart, tomorrowStart);
 
-        Optional<IntrusionEvent> latestOpt = eventRepository.findTopByOrderByEventTimestampDescIdDesc();
-        Instant lastVibration = latestOpt.map(IntrusionEvent::getEventTimestamp).orElse(null);
+        Instant lastVibration = latestEventTime(VIBRATION_EVENT_TYPE);
+        Instant lastUltrasonic = latestEventTime(ULTRASONIC_EVENT_TYPE);
 
         DeviceStatusResponse deviceStatus = getDeviceStatus(appProperties.getDevice().getDefaultDeviceId());
 
@@ -129,7 +152,12 @@ public class IntrusionService {
                 totalStored,
                 deviceStatus.lastHeartbeat(),
                 deviceStatus.lastCommunication(),
-                deviceStatus.deviceId()
+                deviceStatus.deviceId(),
+                totalUltrasonic,
+                lastUltrasonic,
+                deviceStatus.vibrationActive(),
+                deviceStatus.ultrasonicActive(),
+                deviceStatus.distanceCm()
         );
     }
 
@@ -143,18 +171,19 @@ public class IntrusionService {
         Optional<Device> deviceOpt = deviceRepository.findByDeviceId(targetId);
 
         if (deviceOpt.isEmpty()) {
-            Instant lastVib = eventRepository.findTopByOrderByEventTimestampDescIdDesc()
-                    .map(IntrusionEvent::getEventTimestamp)
-                    .orElse(null);
+            Instant latestAny = latestEventTime(null);
             return new DeviceStatusResponse(
                     targetId,
                     "OFFLINE",
                     false,
                     null,
-                    lastVib,
-                    lastVib,
+                    latestEventTime(VIBRATION_EVENT_TYPE),
+                    latestAny,
                     appProperties.getDevice().getHeartbeatIntervalSeconds(),
-                    appProperties.getDevice().getOfflineThresholdSeconds()
+                    appProperties.getDevice().getOfflineThresholdSeconds(),
+                    false,
+                    false,
+                    null
             );
         }
 
@@ -184,14 +213,16 @@ public class IntrusionService {
         boolean online = lastHb != null &&
                 Duration.between(lastHb, now).getSeconds() <= thresholdSeconds;
 
-        Instant lastVibration = eventRepository.findTopByOrderByEventTimestampDescIdDesc()
-                .map(IntrusionEvent::getEventTimestamp)
-                .orElse(null);
+        Instant lastVibration = latestEventTime(VIBRATION_EVENT_TYPE);
+        Instant lastAnyEvent = latestEventTime(null);
 
         Instant lastCommunication = lastHb;
-        if (lastVibration != null && (lastCommunication == null || lastVibration.isAfter(lastCommunication))) {
-            lastCommunication = lastVibration;
+        if (lastAnyEvent != null && (lastCommunication == null || lastAnyEvent.isAfter(lastCommunication))) {
+            lastCommunication = lastAnyEvent;
         }
+
+        boolean vibrationActive = online && Boolean.TRUE.equals(device.getVibrationActive());
+        boolean ultrasonicActive = online && Boolean.TRUE.equals(device.getUltrasonicActive());
 
         return new DeviceStatusResponse(
                 device.getDeviceId(),
@@ -201,8 +232,18 @@ public class IntrusionService {
                 lastVibration,
                 lastCommunication,
                 appProperties.getDevice().getHeartbeatIntervalSeconds(),
-                thresholdSeconds
+                thresholdSeconds,
+                vibrationActive,
+                ultrasonicActive,
+                device.getDistanceCm()
         );
+    }
+
+    private Instant latestEventTime(String eventType) {
+        Optional<IntrusionEvent> latest = (eventType == null)
+                ? eventRepository.findTopByOrderByEventTimestampDescIdDesc()
+                : eventRepository.findTopByEventTypeOrderByEventTimestampDescIdDesc(eventType);
+        return latest.map(IntrusionEvent::getEventTimestamp).orElse(null);
     }
 
     private EventResponse toEventResponse(IntrusionEvent e) {

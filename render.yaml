@@ -1,3 +1,9 @@
+databases:
+  - name: smart-intrusion-db
+    plan: free
+    databaseName: smart_intrusion_db
+    user: intrusion_user
+
 services:
   - type: web
     name: smart-intrusion-backend
@@ -6,15 +12,16 @@ services:
     dockerfilePath: ./Dockerfile
     plan: free
     healthCheckPath: /api/health
+    buildFilter:
+      paths:
+        - backend/**
     envVars:
-      - key: PORT
-        value: "8080"
-      - key: SPRING_DATASOURCE_URL
-        sync: false
-      - key: SPRING_DATASOURCE_USERNAME
-        sync: false
-      - key: SPRING_DATASOURCE_PASSWORD
-        sync: false
+      # Render injects PORT automatically; the app binds to ${PORT:8080}.
+      # DATABASE_URL is the internal Postgres URI; the backend converts it to JDBC.
+      - key: DATABASE_URL
+        fromDatabase:
+          name: smart-intrusion-db
+          property: connectionString
       - key: APP_API_KEY
         generateValue: true
       - key: APP_CORS_ALLOWED_ORIGINS

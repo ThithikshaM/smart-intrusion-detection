@@ -3,14 +3,16 @@
  *
  * Features:
  *  - Continuous SW-420 vibration monitoring (GPIO 5) with ISR + polling
+ *  - HC-SR04 ultrasonic intrusion monitoring (TRIG GPIO 4, ECHO GPIO 6)
  *  - Immediate local 3.3V buzzer activation (GPIO 7) independent of Wi-Fi/cloud
- *  - Debounce & cooldown logic to prevent alert flooding on sustained vibration
- *  - Preserved GPIO 6 ECHO pin configuration (unused in current logic)
+ *  - Debounce/cooldown (vibration) and hysteresis (ultrasonic) to prevent alert flooding
+ *  - Edge-triggered alerts: one event per detection, cleared state sent via heartbeat
  *  - Wi-Fi captive provisioning portal (SSID: INTRUSION-SETUP) with NVS storage
  *  - Hold BOOT button (GPIO 0) for 3 seconds to re-enter Wi-Fi setup anytime
  *  - HTTPS POST to Spring Boot backend (/api/events and /api/heartbeat)
- *  - Offline ring-buffer queue for vibration events during network outages
+ *  - Offline ring-buffer queue for both sensor events during network outages
  *  - NTP time synchronization (UTC ISO-8601 timestamps)
+ *  - Fully standalone after flashing: no PC/Arduino IDE required
  */
 
 #include <Arduino.h>
@@ -45,9 +47,20 @@ unsigned long lastAlertSentMs = 0;
 unsigned long buzzerOffAtMs = 0;
 bool buzzerActive = false;
 
-// Heartbeat & Wi-Fi Reconnect Timers
+bool vibrationActive = false;
+unsigned long vibrationActiveUntilMs = 0;
+
+// Ultrasonic State
+bool ultrasonicActive = false;
+int lastDistanceCm = -1;
+int ultrasonicNearStreak = 0;
+int ultrasonicClearStreak = 0;
+unsigned long lastUltrasonicSampleMs = 0;
+
+// Heartbeat & State Reporting
 unsigned long lastHeartbeatMs = 0;
 unsigned long lastWifiReconnectAttemptMs = 0;
+bool sensorStateDirty = false;
 
 // BOOT Button Hold Detection
 unsigned long bootPressStartMs = 0;
@@ -55,6 +68,9 @@ bool bootPressActive = false;
 
 // Offline Event Ring Buffer
 struct QueuedEvent {
+  char eventType[32];
+  char sensor[32];
+  char message[96];
   char timestamp[32];
   bool hasTimestamp;
 };
@@ -62,6 +78,15 @@ struct QueuedEvent {
 QueuedEvent offlineQueue[OFFLINE_QUEUE_CAPACITY];
 int queueHead = 0;
 int queueCount = 0;
+
+// ----------------------------------------------------------------------------
+// Helpers
+// ----------------------------------------------------------------------------
+void copyToBuffer(char* dest, size_t destLen, const char* src) {
+  if (destLen == 0) return;
+  strncpy(dest, src != nullptr ? src : "", destLen - 1);
+  dest[destLen - 1] = '\0';
+}
 
 // ----------------------------------------------------------------------------
 // Interrupt Service Routine (ISR) for SW-420
@@ -99,7 +124,7 @@ void initNtp() {
 // ----------------------------------------------------------------------------
 // Offline Queue Helpers
 // ----------------------------------------------------------------------------
-void enqueueOfflineEvent() {
+void enqueueOfflineEvent(const char* eventType, const char* sensor, const char* message) {
   int idx = (queueHead + queueCount) % OFFLINE_QUEUE_CAPACITY;
   if (queueCount == OFFLINE_QUEUE_CAPACITY) {
     // Overwrite oldest entry when full
@@ -108,9 +133,12 @@ void enqueueOfflineEvent() {
   } else {
     queueCount++;
   }
+  copyToBuffer(offlineQueue[idx].eventType, sizeof(offlineQueue[idx].eventType), eventType);
+  copyToBuffer(offlineQueue[idx].sensor, sizeof(offlineQueue[idx].sensor), sensor);
+  copyToBuffer(offlineQueue[idx].message, sizeof(offlineQueue[idx].message), message);
   offlineQueue[idx].hasTimestamp = getUtcIsoTimestamp(
       offlineQueue[idx].timestamp, sizeof(offlineQueue[idx].timestamp));
-  Serial.printf("[QUEUE] Buffered offline event (count=%d)\n", queueCount);
+  Serial.printf("[QUEUE] Buffered %s (count=%d)\n", eventType, queueCount);
 }
 
 // ----------------------------------------------------------------------------
@@ -301,7 +329,7 @@ bool connectToWiFi() {
   unsigned long startMs = millis();
   while (WiFi.status() != WL_CONNECTED &&
          (millis() - startMs) < WIFI_CONNECT_TIMEOUT_MS) {
-    // Keep local vibration detection & buzzer active even while connecting!
+    // Keep local sensor protection active even while connecting
     updateLocalBuzzer();
     if (isrVibrationTriggered || digitalRead(PIN_SW420_DO) == VIBRATION_TRIGGER_LEVEL) {
       unsigned long now = millis();
@@ -311,7 +339,7 @@ bool connectToWiFi() {
         triggerLocalBuzzer();
         if (now - lastAlertSentMs >= ALERT_COOLDOWN_MS) {
           lastAlertSentMs = now;
-          enqueueOfflineEvent();
+          enqueueOfflineEvent("VIBRATION_DETECTED", SENSOR_NAME, "Intrusion vibration detected");
         }
       }
     }
@@ -375,12 +403,13 @@ bool postJson(const String& endpointPath, const String& jsonPayload) {
   return false;
 }
 
-bool sendVibrationEvent(const char* optionalIsoTimestamp) {
+bool sendEvent(const char* sensor, const char* eventType, const char* message,
+               const char* optionalIsoTimestamp) {
   String payload = "{";
   payload += "\"deviceId\":\"" + String(DEVICE_ID) + "\",";
-  payload += "\"sensor\":\"" + String(SENSOR_NAME) + "\",";
-  payload += "\"event\":\"VIBRATION_DETECTED\",";
-  payload += "\"message\":\"Intrusion vibration detected\"";
+  payload += "\"sensor\":\"" + String(sensor) + "\",";
+  payload += "\"event\":\"" + String(eventType) + "\",";
+  payload += "\"message\":\"" + String(message) + "\"";
   if (optionalIsoTimestamp != nullptr && strlen(optionalIsoTimestamp) > 0) {
     payload += ",\"eventTimestamp\":\"" + String(optionalIsoTimestamp) + "\"";
   }
@@ -389,9 +418,44 @@ bool sendVibrationEvent(const char* optionalIsoTimestamp) {
   return postJson("/api/events", payload);
 }
 
-void sendHeartbeat() {
-  String payload = "{\"deviceId\":\"" + String(DEVICE_ID) + "\",\"status\":\"ONLINE\"}";
-  postJson("/api/heartbeat", payload);
+bool sendVibrationEvent(const char* optionalIsoTimestamp) {
+  return sendEvent(SENSOR_NAME, "VIBRATION_DETECTED",
+                   "Intrusion vibration detected", optionalIsoTimestamp);
+}
+
+bool sendUltrasonicEvent(int distanceCm, const char* optionalIsoTimestamp) {
+  char message[96];
+  snprintf(message, sizeof(message),
+           "Ultrasonic proximity intrusion detected (%d cm)", distanceCm);
+  return sendEvent(ULTRASONIC_SENSOR_NAME, "ULTRASONIC_DETECTED",
+                   message, optionalIsoTimestamp);
+}
+
+bool sendHeartbeat() {
+  String payload = "{";
+  payload += "\"deviceId\":\"" + String(DEVICE_ID) + "\",";
+  payload += "\"status\":\"ONLINE\",";
+  payload += "\"vibrationActive\":" + String(vibrationActive ? "true" : "false") + ",";
+  payload += "\"ultrasonicActive\":" + String(ultrasonicActive ? "true" : "false");
+  if (lastDistanceCm >= 0) {
+    payload += ",\"distanceCm\":" + String(lastDistanceCm);
+  }
+  payload += "}";
+  return postJson("/api/heartbeat", payload);
+}
+
+void reportSensorStateIfChanged() {
+  if (!sensorStateDirty || portalActive || WiFi.status() != WL_CONNECTED) {
+    return;
+  }
+  unsigned long now = millis();
+  if (now - lastHeartbeatMs < SENSOR_STATE_REPORT_MIN_MS) {
+    return;
+  }
+  if (sendHeartbeat()) {
+    sensorStateDirty = false;
+    lastHeartbeatMs = now;
+  }
 }
 
 void flushOfflineQueue() {
@@ -402,7 +466,7 @@ void flushOfflineQueue() {
   while (queueCount > 0) {
     QueuedEvent& item = offlineQueue[queueHead];
     const char* ts = item.hasTimestamp ? item.timestamp : nullptr;
-    if (sendVibrationEvent(ts)) {
+    if (sendEvent(item.sensor, item.eventType, item.message, ts)) {
       queueHead = (queueHead + 1) % OFFLINE_QUEUE_CAPACITY;
       queueCount--;
       Serial.printf("[QUEUE] Flushed event (remaining=%d)\n", queueCount);
@@ -413,8 +477,15 @@ void flushOfflineQueue() {
 }
 
 // ----------------------------------------------------------------------------
-// Core Vibration Monitoring (Runs Every Loop Iteration)
+// Core Vibration Monitoring
 // ----------------------------------------------------------------------------
+void updateVibrationState() {
+  if (vibrationActive && (long)(millis() - vibrationActiveUntilMs) >= 0) {
+    vibrationActive = false;
+    sensorStateDirty = true;
+  }
+}
+
 void handleVibrationMonitoring() {
   bool rawHigh = (digitalRead(PIN_SW420_DO) == VIBRATION_TRIGGER_LEVEL);
   if (!isrVibrationTriggered && !rawHigh) {
@@ -433,21 +504,101 @@ void handleVibrationMonitoring() {
   triggerLocalBuzzer();
   Serial.println("[ALARM] Vibration detected! Buzzer activated locally.");
 
+  if (!vibrationActive) {
+    vibrationActive = true;
+    sensorStateDirty = true;
+  }
+  vibrationActiveUntilMs = now + VIBRATION_ACTIVE_MS;
+
   // 2. Cooldown check before generating a cloud alert
   if (now - lastAlertSentMs < ALERT_COOLDOWN_MS) {
     return;
   }
   lastAlertSentMs = now;
 
-  // 3. Send event to cloud backend or buffer offline
+  // 3. Send event to cloud backend or buffer offline (one alert per trigger burst)
   if (!portalActive && WiFi.status() == WL_CONNECTED) {
     char ts[32];
     const char* tsPtr = getUtcIsoTimestamp(ts, sizeof(ts)) ? ts : nullptr;
     if (!sendVibrationEvent(tsPtr)) {
-      enqueueOfflineEvent();
+      enqueueOfflineEvent("VIBRATION_DETECTED", SENSOR_NAME, "Intrusion vibration detected");
     }
   } else {
-    enqueueOfflineEvent();
+    enqueueOfflineEvent("VIBRATION_DETECTED", SENSOR_NAME, "Intrusion vibration detected");
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Ultrasonic Monitoring (HC-SR04)
+// ----------------------------------------------------------------------------
+int measureDistanceCm() {
+  digitalWrite(PIN_ULTRASONIC_TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(PIN_ULTRASONIC_TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(PIN_ULTRASONIC_TRIG, LOW);
+
+  unsigned long durationUs =
+      pulseIn(PIN_ULTRASONIC_ECHO, HIGH, ULTRASONIC_ECHO_TIMEOUT_US);
+  if (durationUs == 0) {
+    return -1;
+  }
+
+  int distanceCm = (int)((durationUs * 0.0343f) / 2.0f);
+  if (distanceCm <= 0 || distanceCm > 400) {
+    return -1;
+  }
+  return distanceCm;
+}
+
+void handleUltrasonicMonitoring() {
+  unsigned long now = millis();
+  if (now - lastUltrasonicSampleMs < ULTRASONIC_SAMPLE_MS) {
+    return;
+  }
+  lastUltrasonicSampleMs = now;
+
+  int distance = measureDistanceCm();
+  if (distance < 0) {
+    return;
+  }
+  lastDistanceCm = distance;
+
+  if (distance <= ULTRASONIC_TRIGGER_CM) {
+    ultrasonicNearStreak++;
+    ultrasonicClearStreak = 0;
+  } else if (distance >= ULTRASONIC_CLEAR_CM) {
+    ultrasonicClearStreak++;
+    ultrasonicNearStreak = 0;
+  } else {
+    // Inside hysteresis band: hold current state, reset counters
+    ultrasonicNearStreak = 0;
+    ultrasonicClearStreak = 0;
+  }
+
+  if (!ultrasonicActive && ultrasonicNearStreak >= ULTRASONIC_CONSECUTIVE_TRIGGERS) {
+    ultrasonicActive = true;
+    sensorStateDirty = true;
+    triggerLocalBuzzer();
+    Serial.printf("[ALARM] Ultrasonic intrusion detected at %d cm\n", distance);
+
+    char message[96];
+    snprintf(message, sizeof(message),
+             "Ultrasonic proximity intrusion detected (%d cm)", distance);
+
+    if (!portalActive && WiFi.status() == WL_CONNECTED) {
+      char ts[32];
+      const char* tsPtr = getUtcIsoTimestamp(ts, sizeof(ts)) ? ts : nullptr;
+      if (!sendUltrasonicEvent(distance, tsPtr)) {
+        enqueueOfflineEvent("ULTRASONIC_DETECTED", ULTRASONIC_SENSOR_NAME, message);
+      }
+    } else {
+      enqueueOfflineEvent("ULTRASONIC_DETECTED", ULTRASONIC_SENSOR_NAME, message);
+    }
+  } else if (ultrasonicActive && ultrasonicClearStreak >= ULTRASONIC_CONSECUTIVE_CLEARS) {
+    ultrasonicActive = false;
+    sensorStateDirty = true;
+    Serial.printf("[CLEAR] Ultrasonic path clear at %d cm\n", distance);
   }
 }
 
@@ -477,12 +628,15 @@ void setup() {
   delay(300);
   Serial.println("\n=== SMART INTRUSION DETECTION SYSTEM (ESP32-S3 N16R8) ===");
 
-  // Initialize confirmed GPIO pins
+  // Initialize GPIO pins
   pinMode(PIN_SW420_DO, INPUT);
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, BUZZER_IDLE_LEVEL);
   pinMode(PIN_BOOT_BUTTON, INPUT_PULLUP);
-  // Note: PIN_ECHO_RESERVED (GPIO 6) is intentionally preserved without reassigning
+
+  pinMode(PIN_ULTRASONIC_TRIG, OUTPUT);
+  pinMode(PIN_ULTRASONIC_ECHO, INPUT);
+  digitalWrite(PIN_ULTRASONIC_TRIG, LOW);
 
   attachInterrupt(digitalPinToInterrupt(PIN_SW420_DO), onVibrationISR, RISING);
 
@@ -501,8 +655,10 @@ void setup() {
 }
 
 void loop() {
-  // Always prioritize local sensor & buzzer
+  // Always prioritize local sensors & buzzer
   handleVibrationMonitoring();
+  handleUltrasonicMonitoring();
+  updateVibrationState();
   updateLocalBuzzer();
   handleBootButton();
 
@@ -536,9 +692,14 @@ void loop() {
   // Flush any buffered offline events
   flushOfflineQueue();
 
+  // Push sensor state changes (vibration/ultrasonic start or clear) promptly
+  reportSensorStateIfChanged();
+
   // Periodic 15-second heartbeat
   if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
     lastHeartbeatMs = now;
-    sendHeartbeat();
+    if (sendHeartbeat()) {
+      sensorStateDirty = false;
+    }
   }
 }

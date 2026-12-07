@@ -14,6 +14,8 @@ public interface IntrusionEventRepository extends JpaRepository<IntrusionEvent, 
 
     Optional<IntrusionEvent> findTopByOrderByEventTimestampDescIdDesc();
 
+    Optional<IntrusionEvent> findTopByEventTypeOrderByEventTimestampDescIdDesc(String eventType);
+
     long countByEventType(String eventType);
 
     long countByEventTimestampGreaterThanEqualAndEventTimestampLessThan(Instant start, Instant end);
