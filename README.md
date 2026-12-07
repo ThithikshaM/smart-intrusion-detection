@@ -185,6 +185,7 @@ Verify health: `http://localhost:8080/api/health`
 - Pushes to `main` deploy `./frontend` via `.github/workflows/deploy-pages.yml`.
 - The dashboard's default backend is `https://smart-intrusion-backend.onrender.com` (`frontend/js/config.js`).
 - If your Render URL differs, either edit `DEFAULT_BACKEND_URL` and push, or set it at runtime in **System Information → Backend Endpoint Configuration** (stored in browser storage). You can also use `?api=https://your-backend.onrender.com`.
+- `localhost`/`127.0.0.1` backend URLs are ignored on the deployed site, even if previously saved in browser storage. They only work when the dashboard itself is opened from localhost.
 
 ---
 

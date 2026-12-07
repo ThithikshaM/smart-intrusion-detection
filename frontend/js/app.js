@@ -1,6 +1,7 @@
 (() => {
   const CFG = window.APP_CONFIG;
   const STORAGE_KEY = "sids_backend_url";
+  const LOCAL_HOSTS = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"];
 
   const state = {
     backendUrl: resolveInitialBackendUrl(),
@@ -20,11 +21,38 @@
     const paramUrl = params.get("api");
     if (paramUrl) {
       const cleaned = cleanUrl(paramUrl);
-      localStorage.setItem(STORAGE_KEY, cleaned);
-      return cleaned;
+      if (isAllowedOverride(cleaned)) {
+        localStorage.setItem(STORAGE_KEY, cleaned);
+        return cleaned;
+      }
     }
     const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? cleanUrl(saved) : cleanUrl(CFG.DEFAULT_BACKEND_URL);
+    if (saved) {
+      const cleaned = cleanUrl(saved);
+      if (isAllowedOverride(cleaned)) {
+        return cleaned;
+      }
+      // Purge stale localhost overrides saved on a deployed page.
+      localStorage.removeItem(STORAGE_KEY);
+    }
+    return cleanUrl(CFG.DEFAULT_BACKEND_URL);
+  }
+
+  function isLocalDevHost() {
+    return LOCAL_HOSTS.includes(window.location.hostname);
+  }
+
+  function isLocalBackendUrl(url) {
+    try {
+      return LOCAL_HOSTS.includes(new URL(url).hostname);
+    } catch (err) {
+      return false;
+    }
+  }
+
+  // A localhost backend is only valid while the dashboard itself runs locally.
+  function isAllowedOverride(url) {
+    return isLocalDevHost() || !isLocalBackendUrl(url);
   }
 
   function cleanUrl(url) {
@@ -239,6 +267,14 @@
     if (liveVibration || liveUltrasonic) {
       renderActiveSensorState(liveVibration, liveUltrasonic, deviceStatus);
       if (latestEvent?.id != null) state.lastSeenEventId = latestEvent.id;
+      return;
+    }
+
+    // An online device reporting both sensors clear is authoritative;
+    // do not keep showing a stale alert just because the event is recent.
+    if (deviceStatus.online) {
+      if (latestEvent?.id != null) state.lastSeenEventId = latestEvent.id;
+      setNormalState(latestEvent);
       return;
     }
 
@@ -483,6 +519,12 @@
     e.preventDefault();
     const nextUrl = cleanUrl(backendUrlInput.value);
     if (!nextUrl) return;
+    if (!isAllowedOverride(nextUrl)) {
+      backendErrorText.textContent =
+        "Localhost backend URLs are only allowed when this dashboard is opened locally. Deployed pages must use the public HTTPS backend URL.";
+      backendErrorBanner.classList.remove("hidden");
+      return;
+    }
     state.backendUrl = nextUrl;
     localStorage.setItem(STORAGE_KEY, nextUrl);
     refreshAll();
