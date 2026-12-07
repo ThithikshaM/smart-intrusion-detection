@@ -1,5 +1,6 @@
 package com.smartintrusion;
 
+import com.smartintrusion.entity.Device;
 import com.smartintrusion.repository.DeviceRepository;
 import com.smartintrusion.repository.IntrusionEventRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,7 +12,10 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.Instant;
+
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -284,6 +288,69 @@ class IntrusionControllerIntegrationTest {
                 .andExpect(jsonPath("$.vibrationActive").value(false))
                 .andExpect(jsonPath("$.ultrasonicActive").value(false))
                 .andExpect(jsonPath("$.distanceCm").value(180));
+    }
+
+    @Test
+    void repeatedHeartbeatsKeepDeviceOnlineWithoutDuplicates() throws Exception {
+        String heartbeatBody = """
+                {
+                  "deviceId": "ESP32S3_INTRUSION_01",
+                  "status": "ONLINE",
+                  "vibrationActive": false,
+                  "ultrasonicActive": false,
+                  "distanceCm": 180
+                }
+                """;
+
+        for (int i = 0; i < 3; i++) {
+            mockMvc.perform(post("/api/heartbeat")
+                            .header("X-API-KEY", VALID_API_KEY)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(heartbeatBody))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("ONLINE"))
+                    .andExpect(jsonPath("$.online").value(true));
+        }
+
+        assertEquals(1L, deviceRepository.count(), "Repeated heartbeats must not create duplicate devices");
+
+        mockMvc.perform(get("/api/device/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deviceId").value("ESP32S3_INTRUSION_01"))
+                .andExpect(jsonPath("$.status").value("ONLINE"))
+                .andExpect(jsonPath("$.online").value(true))
+                .andExpect(jsonPath("$.lastHeartbeat").isNotEmpty());
+    }
+
+    @Test
+    void staleHeartbeatReportsOffline() throws Exception {
+        String heartbeatBody = """
+                {
+                  "deviceId": "ESP32S3_INTRUSION_01",
+                  "status": "ONLINE"
+                }
+                """;
+
+        mockMvc.perform(post("/api/heartbeat")
+                        .header("X-API-KEY", VALID_API_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(heartbeatBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.online").value(true));
+
+        Device device = deviceRepository.findByDeviceId("ESP32S3_INTRUSION_01").orElseThrow();
+        device.setLastHeartbeat(Instant.now().minusSeconds(120));
+        deviceRepository.save(device);
+
+        mockMvc.perform(get("/api/device/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("OFFLINE"))
+                .andExpect(jsonPath("$.online").value(false));
+
+        mockMvc.perform(get("/api/dashboard/stats"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deviceStatus").value("OFFLINE"))
+                .andExpect(jsonPath("$.deviceOnline").value(false));
     }
 
     @Test

@@ -17,6 +17,9 @@
 // use a voltage divider (e.g. 1k/2k) or a 3.3V-compatible module on GPIO 6.
 // ============================================================================
 
+// Firmware Identification
+#define FIRMWARE_VERSION        "1.1.0"
+
 // Device Identification
 #define DEVICE_ID               "ESP32S3_INTRUSION_01"
 #define SENSOR_NAME             "SW-420"

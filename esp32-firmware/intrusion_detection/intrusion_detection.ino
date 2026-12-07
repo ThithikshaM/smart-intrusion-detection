@@ -177,6 +177,29 @@ void loadConfig() {
                 wifiSsid.c_str(), backendUrl.c_str());
 }
 
+void printConfigDiagnostics() {
+  Serial.println("---------------- CONFIG ----------------");
+  Serial.printf("[CFG] Firmware      : %s\n", FIRMWARE_VERSION);
+  Serial.printf("[CFG] Device ID     : %s\n", DEVICE_ID);
+  Serial.printf("[CFG] Backend URL   : %s\n", backendUrl.c_str());
+  Serial.printf("[CFG] Wi-Fi SSID    : %s\n",
+                wifiSsid.length() > 0 ? wifiSsid.c_str() : "<not configured>");
+  Serial.print("[CFG] API key       : ");
+  if (apiKey.length() == 0) {
+    Serial.println("MISSING (heartbeats will be rejected with HTTP 401)");
+  } else if (apiKey == "CHANGE_ME_DEVICE_API_KEY") {
+    Serial.println("PLACEHOLDER (heartbeats will be rejected with HTTP 401)");
+  } else {
+    Serial.printf("configured (%u chars)\n", (unsigned)apiKey.length());
+  }
+  Serial.printf("[CFG] Heartbeat     : every %lu s\n",
+                HEARTBEAT_INTERVAL_MS / 1000UL);
+  if (!backendUrl.startsWith("https://")) {
+    Serial.println("[CFG] WARNING: backend URL is not HTTPS - Render requires https://");
+  }
+  Serial.println("----------------------------------------");
+}
+
 void saveConfig(const String& ssid, const String& pass,
                 const String& url, const String& key) {
   preferences.begin("intrusion-cfg", false);
@@ -347,7 +370,8 @@ bool connectToWiFi() {
   }
 
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("[WIFI] Connected! IP: %s\n", WiFi.localIP().toString().c_str());
+    Serial.printf("[WIFI] Connected! IP: %s, RSSI: %d dBm\n",
+                  WiFi.localIP().toString().c_str(), WiFi.RSSI());
     initNtp();
     return true;
   }
@@ -382,16 +406,40 @@ bool postJson(const String& endpointPath, const String& jsonPayload) {
     http.addHeader("X-API-KEY", apiKey);
 
     int statusCode = http.POST(jsonPayload);
+    String errorText = statusCode < 0 ? http.errorToString(statusCode) : "";
     String resp = http.getString();
     http.end();
 
     if (statusCode >= 200 && statusCode < 300) {
-      Serial.printf("[HTTP] POST %s -> %d\n", endpointPath.c_str(), statusCode);
+      Serial.printf("[HTTP] POST %s -> %d OK\n", endpointPath.c_str(), statusCode);
       return true;
     }
 
-    Serial.printf("[HTTP] Attempt %d/%d failed (%d): %s\n",
-                  attempt, HTTP_MAX_RETRIES, statusCode, resp.c_str());
+    if (statusCode == 401 || statusCode == 403) {
+      Serial.printf("[HTTP] POST %s -> %d AUTH FAILED (not retrying)\n",
+                    endpointPath.c_str(), statusCode);
+      Serial.println("[HTTP] The backend rejected X-API-KEY.");
+      Serial.println("[HTTP] Copy APP_API_KEY from the Render service Environment tab,");
+      Serial.println("[HTTP] hold BOOT for 3s, enter it in the setup portal, then reboot.");
+      Serial.printf("[HTTP] Backend said: %s\n", resp.c_str());
+      return false;
+    }
+
+    if (statusCode == 400 || statusCode == 404) {
+      Serial.printf("[HTTP] POST %s -> %d (not retrying)\n",
+                    endpointPath.c_str(), statusCode);
+      Serial.printf("[HTTP] Check backend URL and payload. Response: %s\n", resp.c_str());
+      return false;
+    }
+
+    if (statusCode < 0) {
+      Serial.printf("[HTTP] Attempt %d/%d connection error: %s\n",
+                    attempt, HTTP_MAX_RETRIES, errorText.c_str());
+      Serial.printf("[HTTP] URL: %s\n", fullUrl.c_str());
+    } else {
+      Serial.printf("[HTTP] Attempt %d/%d failed (%d): %s\n",
+                    attempt, HTTP_MAX_RETRIES, statusCode, resp.c_str());
+    }
 
     if (attempt < HTTP_MAX_RETRIES) {
       // Keep buzzer timer responsive between retries
@@ -441,7 +489,15 @@ bool sendHeartbeat() {
     payload += ",\"distanceCm\":" + String(lastDistanceCm);
   }
   payload += "}";
-  return postJson("/api/heartbeat", payload);
+
+  Serial.printf("[HEARTBEAT] Sending to %s/api/heartbeat (vibration=%d, ultrasonic=%d, distance=%d)\n",
+                backendUrl.c_str(), vibrationActive ? 1 : 0,
+                ultrasonicActive ? 1 : 0, lastDistanceCm);
+  bool ok = postJson("/api/heartbeat", payload);
+  Serial.println(ok
+      ? "[HEARTBEAT] Accepted - dashboard should show ONLINE"
+      : "[HEARTBEAT] Failed - device remains OFFLINE until a heartbeat succeeds");
+  return ok;
 }
 
 void reportSensorStateIfChanged() {
@@ -520,10 +576,14 @@ void handleVibrationMonitoring() {
   if (!portalActive && WiFi.status() == WL_CONNECTED) {
     char ts[32];
     const char* tsPtr = getUtcIsoTimestamp(ts, sizeof(ts)) ? ts : nullptr;
-    if (!sendVibrationEvent(tsPtr)) {
+    if (sendVibrationEvent(tsPtr)) {
+      Serial.println("[EVENT] Vibration alert stored by backend");
+    } else {
+      Serial.println("[EVENT] Vibration alert send failed - queued offline");
       enqueueOfflineEvent("VIBRATION_DETECTED", SENSOR_NAME, "Intrusion vibration detected");
     }
   } else {
+    Serial.println("[EVENT] Offline - vibration alert queued");
     enqueueOfflineEvent("VIBRATION_DETECTED", SENSOR_NAME, "Intrusion vibration detected");
   }
 }
@@ -589,10 +649,14 @@ void handleUltrasonicMonitoring() {
     if (!portalActive && WiFi.status() == WL_CONNECTED) {
       char ts[32];
       const char* tsPtr = getUtcIsoTimestamp(ts, sizeof(ts)) ? ts : nullptr;
-      if (!sendUltrasonicEvent(distance, tsPtr)) {
+      if (sendUltrasonicEvent(distance, tsPtr)) {
+        Serial.println("[EVENT] Ultrasonic alert stored by backend");
+      } else {
+        Serial.println("[EVENT] Ultrasonic alert send failed - queued offline");
         enqueueOfflineEvent("ULTRASONIC_DETECTED", ULTRASONIC_SENSOR_NAME, message);
       }
     } else {
+      Serial.println("[EVENT] Offline - ultrasonic alert queued");
       enqueueOfflineEvent("ULTRASONIC_DETECTED", ULTRASONIC_SENSOR_NAME, message);
     }
   } else if (ultrasonicActive && ultrasonicClearStreak >= ULTRASONIC_CONSECUTIVE_CLEARS) {
@@ -627,6 +691,7 @@ void setup() {
   Serial.begin(115200);
   delay(300);
   Serial.println("\n=== SMART INTRUSION DETECTION SYSTEM (ESP32-S3 N16R8) ===");
+  Serial.printf("[BOOT] Firmware %s starting...\n", FIRMWARE_VERSION);
 
   // Initialize GPIO pins
   pinMode(PIN_SW420_DO, INPUT);
@@ -641,6 +706,7 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(PIN_SW420_DO), onVibrationISR, RISING);
 
   loadConfig();
+  printConfigDiagnostics();
 
   if (wifiSsid.length() == 0) {
     Serial.println("[BOOT] No saved Wi-Fi credentials. Launching setup portal...");
@@ -649,7 +715,12 @@ void setup() {
     Serial.println("[BOOT] Could not connect to saved Wi-Fi. Launching setup portal...");
     startCaptivePortal();
   } else {
-    sendHeartbeat();
+    Serial.println("[BOOT] Sending initial heartbeat...");
+    if (sendHeartbeat()) {
+      Serial.println("[BOOT] Initial heartbeat accepted - device is ONLINE");
+    } else {
+      Serial.println("[BOOT] Initial heartbeat failed - fix the HTTP error above; periodic retries continue");
+    }
     lastHeartbeatMs = millis();
   }
 }
