@@ -6,13 +6,19 @@ import com.smartintrusion.entity.Device;
 import com.smartintrusion.entity.IntrusionEvent;
 import com.smartintrusion.repository.DeviceRepository;
 import com.smartintrusion.repository.IntrusionEventRepository;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.*;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 @Service
@@ -102,11 +108,14 @@ public class IntrusionService {
         }
 
         String trimmedSearch = search != null ? search.trim() : null;
-        Page<IntrusionEvent> result = eventRepository.searchEvents(
-                trimmedSearch,
-                startInstant,
-                endInstant,
-                PageRequest.of(safePage, safeSize)
+        PageRequest pageRequest = PageRequest.of(
+                safePage,
+                safeSize,
+                Sort.by(Sort.Order.desc("eventTimestamp"), Sort.Order.desc("id"))
+        );
+        Page<IntrusionEvent> result = eventRepository.findAll(
+                eventSearchSpecification(trimmedSearch, startInstant, endInstant),
+                pageRequest
         );
 
         return new PagedEventsResponse(
@@ -257,6 +266,35 @@ public class IntrusionService {
                 e.getCreatedAt(),
                 "RECORDED"
         );
+    }
+
+    private Specification<IntrusionEvent> eventSearchSpecification(
+            String search,
+            Instant start,
+            Instant end) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+
+            if (search != null && !search.isEmpty()) {
+                String pattern = "%" + search.toLowerCase(Locale.ROOT) + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("deviceId")), pattern),
+                        cb.like(cb.lower(root.get("sensorName")), pattern),
+                        cb.like(cb.lower(root.get("eventType")), pattern),
+                        cb.like(cb.lower(root.get("message")), pattern)
+                ));
+            }
+            if (start != null) {
+                predicates.add(cb.greaterThanOrEqualTo(
+                        root.<Instant>get("eventTimestamp"), start));
+            }
+            if (end != null) {
+                predicates.add(cb.lessThan(
+                        root.<Instant>get("eventTimestamp"), end));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     private Instant parseDateStart(String dateStr) {

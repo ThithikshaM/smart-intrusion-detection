@@ -147,6 +147,69 @@ class IntrusionControllerIntegrationTest {
     }
 
     @Test
+    void eventHistoryQueryHandlesNullEmptyAndDateFilters() throws Exception {
+        String oldEvent = """
+                {
+                  "deviceId": "ESP32S3_INTRUSION_01",
+                  "sensor": "SW-420",
+                  "event": "VIBRATION_DETECTED",
+                  "message": "Old vibration event",
+                  "eventTimestamp": "2020-05-01T10:00:00Z"
+                }
+                """;
+        String newEvent = """
+                {
+                  "deviceId": "ESP32S3_INTRUSION_01",
+                  "sensor": "HC-SR04",
+                  "event": "ULTRASONIC_DETECTED",
+                  "message": "New ultrasonic event",
+                  "eventTimestamp": "2026-12-07T10:00:00Z"
+                }
+                """;
+
+        mockMvc.perform(post("/api/events")
+                        .header("X-API-KEY", VALID_API_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(oldEvent))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/events")
+                        .header("X-API-KEY", VALID_API_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(newEvent))
+                .andExpect(status().isCreated());
+
+        // Dashboard default request: search/start/end all null.
+        mockMvc.perform(get("/api/events")
+                        .param("page", "0")
+                        .param("size", "15"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[0].sensor").value("HC-SR04"));
+
+        // Empty search behaves like no filter.
+        mockMvc.perform(get("/api/events")
+                        .param("search", ""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2));
+
+        // Date-only filter, no search.
+        mockMvc.perform(get("/api/events")
+                        .param("startDate", "2020-01-01")
+                        .param("endDate", "2020-12-31"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].sensor").value("SW-420"));
+
+        // Search combined with a date filter.
+        mockMvc.perform(get("/api/events")
+                        .param("search", "ultrasonic")
+                        .param("startDate", "2026-01-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].event").value("ULTRASONIC_DETECTED"));
+    }
+
+    @Test
     void ultrasonicEventIsStoredAndCounted() throws Exception {
         String eventBody = """
                 {
