@@ -7,6 +7,8 @@ import com.smartintrusion.entity.IntrusionEvent;
 import com.smartintrusion.repository.DeviceRepository;
 import com.smartintrusion.repository.IntrusionEventRepository;
 import jakarta.persistence.criteria.Predicate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -24,12 +26,15 @@ import java.util.Optional;
 @Service
 public class IntrusionService {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(IntrusionService.class);
+
     private static final String VIBRATION_EVENT_TYPE = "VIBRATION_DETECTED";
     private static final String ULTRASONIC_EVENT_TYPE = "ULTRASONIC_DETECTED";
 
     private final IntrusionEventRepository eventRepository;
     private final DeviceRepository deviceRepository;
     private final AppProperties appProperties;
+    private final long offlineThresholdSeconds;
 
     public IntrusionService(
             IntrusionEventRepository eventRepository,
@@ -38,6 +43,23 @@ public class IntrusionService {
         this.eventRepository = eventRepository;
         this.deviceRepository = deviceRepository;
         this.appProperties = appProperties;
+        this.offlineThresholdSeconds = resolveOfflineThreshold(appProperties);
+    }
+
+    /**
+     * The threshold must stay comfortably above the heartbeat cadence or the
+     * dashboard flaps between ONLINE and OFFLINE between two heartbeats.
+     */
+    private static long resolveOfflineThreshold(AppProperties appProperties) {
+        long configured = appProperties.getDevice().getOfflineThresholdSeconds();
+        long minimum = appProperties.getDevice().getHeartbeatIntervalSeconds() * 3;
+        if (configured < minimum) {
+            LOGGER.warn(
+                    "Configured offline threshold ({}s) is below 3x the heartbeat interval; using {}s instead",
+                    configured, minimum);
+            return minimum;
+        }
+        return configured;
     }
 
     @Transactional
@@ -189,7 +211,7 @@ public class IntrusionService {
                     latestEventTime(VIBRATION_EVENT_TYPE),
                     latestAny,
                     appProperties.getDevice().getHeartbeatIntervalSeconds(),
-                    appProperties.getDevice().getOfflineThresholdSeconds(),
+                    offlineThresholdSeconds,
                     false,
                     false,
                     null
@@ -217,7 +239,7 @@ public class IntrusionService {
     }
 
     private DeviceStatusResponse buildDeviceStatusResponse(Device device, Instant now) {
-        long thresholdSeconds = appProperties.getDevice().getOfflineThresholdSeconds();
+        long thresholdSeconds = offlineThresholdSeconds;
         Instant lastHb = device.getLastHeartbeat();
         boolean online = lastHb != null &&
                 Duration.between(lastHb, now).getSeconds() <= thresholdSeconds;

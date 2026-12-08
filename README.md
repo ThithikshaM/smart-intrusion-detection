@@ -178,7 +178,13 @@ Verify health: `http://localhost:8080/api/health`
 | `APP_DEVICE_OFFLINE_THRESHOLD_SECONDS` | `45` | Offline detection |
 | `PORT` | Injected by Render | Do **not** hardcode |
 
-> Render free web services sleep after 15 minutes idle; the first request can take ~30–50 seconds.
+> Render free web services sleep after 15 minutes idle; the first request can take ~30–50 seconds. The dashboard keeps the `Connecting...` badge, shows `Waking backend...` after 6 seconds, and retries automatically instead of failing after a single timeout.
+
+> The offline threshold is enforced at a minimum of **3× the heartbeat interval** (45s with the 15s default). If the `APP_DEVICE_OFFLINE_THRESHOLD_SECONDS` value on the service drifts below that (for example a stale `5`), the backend logs a warning and uses the safe value so the dashboard cannot flap between ONLINE and OFFLINE.
+
+### 6.4 Keeping the Free Backend Awake
+
+`.github/workflows/keep-backend-warm.yml` pings `/api/health` every 10 minutes. This keeps the Render free instance inside its 750 monthly instance-hours (one always-on service is ~744 hours/month) and avoids cold starts. Note that GitHub may delay scheduled runs at busy times, and scheduled workflows are disabled after 60 days without repository activity.
 
 ### 6.3 Frontend on GitHub Pages
 
@@ -221,7 +227,11 @@ Expected dashboard behavior:
 ## 8. Troubleshooting
 
 - **Dashboard shows "Backend Unreachable":** Verify `/api/health` in a browser; wait for the free Render instance to wake; confirm `APP_CORS_ALLOWED_ORIGINS` contains `https://thithiksham.github.io` exactly (scheme + host, no path).
-- **ESP32 returns HTTP 401:** The Device API Key entered in `INTRUSION-SETUP` must match Render's `APP_API_KEY`.
-- **Device shows OFFLINE:** Heartbeats must arrive within 45s. Check Wi-Fi signal and the Render URL/key.
+- **Dashboard stuck on "Connecting..." / "Loading events from backend...":** The Render free instance is waking (up to ~60s). The dashboard shows `Waking backend...` and auto-retries; use **Retry now** in the banner or the table, or run the keep-warm workflow. If it persists, the backend is returning 5xx — check Render logs.
+- **ESP32 returns HTTP 401:** The Device API Key entered in `INTRUSION-SETUP` must match Render's `APP_API_KEY` (copy it from the Render service Environment tab).
+- **Device shows OFFLINE:** Heartbeats must arrive within the effective threshold (45s by default). Check Wi-Fi signal and the Render URL/key; `Last Heartbeat --` means no heartbeat has ever been stored.
+- **Sensors show N/A:** The backend only reports `NORMAL/CLEAR/TRIGGERED/DETECTED` while the device is ONLINE; N/A with no heartbeat is genuine, not a frontend error.
 - **No ultrasonic alerts:** Confirm TRIG→GPIO4 and ECHO→GPIO6 wiring, common ground, and that ECHO is level-shifted to 3.3V. Check Serial Monitor for `[ALARM] Ultrasonic intrusion detected at N cm`.
 - **Changing Wi-Fi networks:** Hold BOOT (`GPIO 0`) for 3 seconds to reopen `INTRUSION-SETUP`.
+- **TLS note:** The firmware uses `WiFiClientSecure::setInsecure()` — traffic is encrypted, but the Render TLS certificate chain is not validated on-device. This is a known trade-off so CA rotation cannot brick the deployed device; enable certificate pinning if the firmware will be reflashed whenever the CA changes.
+- **Database labels:** The production backend runs on **PostgreSQL** (Render Postgres). MySQL is only used by the local `docker-compose.yml` development stack.

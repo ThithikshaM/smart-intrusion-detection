@@ -13,8 +13,12 @@
     endDate: "",
     lastSeenEventId: null,
     acknowledgedEventId: null,
-    cachedEvents: []
+    cachedEvents: [],
+    refreshing: false,
+    hasConnected: false
   };
+
+  let wakeNoticeTimer = null;
 
   function resolveInitialBackendUrl() {
     const params = new URLSearchParams(window.location.search);
@@ -153,17 +157,36 @@
   }
 
   // API Helpers
-  async function apiGet(path) {
-    const response = await fetch(`${state.backendUrl}${path}`, {
-      headers: { Accept: "application/json" }
-    });
-    if (response.status === 204) {
-      return null;
+  async function apiGet(path, timeoutMs = 15000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(`${state.backendUrl}${path}`, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+        signal: controller.signal
+      });
+      if (response.status === 204) {
+        return null;
+      }
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      return response.json();
+    } catch (err) {
+      if (err.name === "AbortError") {
+        throw new Error(`request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    return response.json();
+  }
+
+  function setBackendConnecting(message) {
+    backendStatusBadge.classList.remove("connecting", "online", "offline");
+    backendStatusBadge.classList.add("connecting");
+    backendStatusText.textContent = message;
   }
 
   function setBackendConnected(isConnected, errorMessage = "") {
@@ -414,8 +437,39 @@
     nextPageBtn.disabled = !paged?.hasNext;
   }
 
+  function renderEventsError(message) {
+    const tbody = document.getElementById("eventsTableBody");
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="7" class="empty-cell error-cell">
+          Unable to load events: ${escapeHtml(message)}.
+          <button type="button" class="btn btn-ghost btn-sm" data-action="retry">Retry now</button>
+        </td>
+      </tr>
+    `;
+  }
+
   // Polling Loop
   async function refreshAll() {
+    // Never stack polls: a slow cold start would otherwise queue dozens of requests.
+    if (state.refreshing) {
+      return;
+    }
+    state.refreshing = true;
+
+    const firstLoad = !state.hasConnected;
+    const timeoutMs = firstLoad ? 75000 : 15000;
+
+    if (firstLoad) {
+      setBackendConnecting("Connecting...");
+      clearTimeout(wakeNoticeTimer);
+      wakeNoticeTimer = setTimeout(() => {
+        if (!state.hasConnected) {
+          setBackendConnecting("Waking backend... (free tier may take ~60s)");
+        }
+      }, 6000);
+    }
+
     try {
       const query = new URLSearchParams({
         page: String(state.currentPage),
@@ -426,23 +480,42 @@
       if (state.endDate) query.set("endDate", state.endDate);
 
       const [stats, deviceStatus, latestEvent, pagedEvents] = await Promise.all([
-        apiGet("/api/dashboard/stats"),
-        apiGet("/api/device/status"),
-        apiGet("/api/events/latest"),
-        apiGet(`/api/events?${query.toString()}`)
+        apiGet("/api/dashboard/stats", timeoutMs),
+        apiGet("/api/device/status", timeoutMs),
+        apiGet("/api/events/latest", timeoutMs),
+        apiGet(`/api/events?${query.toString()}`, timeoutMs)
       ]);
 
+      state.hasConnected = true;
       renderStats(stats);
       renderDeviceStatus(deviceStatus);
       renderLatestAlert(latestEvent, deviceStatus);
       renderEventsTable(pagedEvents);
       setBackendConnected(true);
     } catch (err) {
-      setBackendConnected(false, `Unable to reach ${state.backendUrl} (${err.message}).`);
+      const hint = firstLoad
+        ? " Render free services sleep after 15 minutes; the first request can take up to 60 seconds."
+        : "";
+      setBackendConnected(false, `Unable to reach ${state.backendUrl} (${err.message}).${hint}`);
+      if (state.cachedEvents.length === 0) {
+        renderEventsError(err.message);
+      }
+    } finally {
+      clearTimeout(wakeNoticeTimer);
+      wakeNoticeTimer = null;
+      state.refreshing = false;
     }
   }
 
   // Event Listeners
+  document.getElementById("backendRetryBtn").addEventListener("click", () => refreshAll());
+
+  document.getElementById("eventsTableBody").addEventListener("click", (e) => {
+    if (e.target.closest("[data-action='retry']")) {
+      refreshAll();
+    }
+  });
+
   ackAlertBtn.addEventListener("click", () => {
     if (state.lastSeenEventId !== null) {
       state.acknowledgedEventId = state.lastSeenEventId;

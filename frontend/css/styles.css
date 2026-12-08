@@ -324,6 +324,21 @@ body {
   flex-shrink: 0;
 }
 
+.error-banner .error-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.btn-sm {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.empty-cell.error-cell {
+  color: #fca5a5;
+}
+
 /* Content */
 .content {
   padding: 24px 28px 40px;

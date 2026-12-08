@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./css/styles.css">
+  <link rel="stylesheet" href="./css/styles.css?v=3">
 </head>
 <body>
   <div class="app-shell">
@@ -122,10 +122,11 @@
           <circle cx="12" cy="12" r="10"/>
           <path d="M12 8v4M12 16h.01"/>
         </svg>
-        <div>
+        <div class="error-text">
           <strong>Backend Unreachable:</strong>
           <span id="backendErrorText">Unable to communicate with cloud REST API. Retrying automatically...</span>
         </div>
+        <button id="backendRetryBtn" class="btn btn-ghost btn-sm" type="button">Retry now</button>
       </div>
 
       <!-- Main Sections -->
@@ -335,7 +336,7 @@
             <div class="panel-header wrap">
               <div>
                 <h2>Intrusion Event History</h2>
-                <p class="panel-sub">Permanent MySQL audit log sorted latest-first</p>
+                <p class="panel-sub">Permanent PostgreSQL audit log sorted latest-first</p>
               </div>
               <button id="exportCsvBtn" class="btn btn-primary" type="button">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -467,8 +468,8 @@
                   <dd class="mono">SW-420 &rarr; GPIO 5 (DO)</dd>
                 </div>
                 <div class="kv-row">
-                  <dt>Reserved ECHO Pin</dt>
-                  <dd class="mono">GPIO 6 (Preserved)</dd>
+                  <dt>Ultrasonic Sensor</dt>
+                  <dd class="mono">HC-SR04 &bull; TRIG GPIO 4 &bull; ECHO GPIO 6</dd>
                 </div>
                 <div class="kv-row">
                   <dt>Local Alarm</dt>
@@ -480,7 +481,7 @@
                 </div>
                 <div class="kv-row">
                   <dt>Backend Stack</dt>
-                  <dd>Java 21 &bull; Spring Boot 3.4 &bull; MySQL</dd>
+                  <dd>Java 21 &bull; Spring Boot 3.4 &bull; PostgreSQL</dd>
                 </div>
               </dl>
             </div>
@@ -507,7 +508,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js"></script>
-  <script src="./js/app.js"></script>
+  <script src="./js/config.js?v=3"></script>
+  <script src="./js/app.js?v=3"></script>
 </body>
 </html>
